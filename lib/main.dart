@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart'; // Per kIsWeb
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:http/http.dart' as http;
+import 'package:csv/csv.dart';
 
 void main() {
   runApp(const MyApp());
@@ -7,116 +13,246 @@ void main() {
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
+    const Color primaryColor = Color(0xFFD81E27);
+    const Color accentColor = Color(0xFFFFD700);
+
+    final TextTheme appTextTheme = TextTheme(
+      displayLarge:
+          GoogleFonts.oswald(fontSize: 57, fontWeight: FontWeight.bold),
+      titleLarge: GoogleFonts.roboto(fontSize: 22, fontWeight: FontWeight.w500),
+      bodyMedium: GoogleFonts.openSans(fontSize: 14),
+      headlineSmall:
+          GoogleFonts.oswald(fontSize: 24, fontWeight: FontWeight.w600),
+    );
+
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'Gestore Magazzino',
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: primaryColor,
+          primary: primaryColor,
+          secondary: accentColor,
+          brightness: Brightness.light,
+        ),
+        textTheme: appTextTheme,
+        appBarTheme: AppBarTheme(
+          backgroundColor: primaryColor,
+          foregroundColor: Colors.white,
+          titleTextStyle: GoogleFonts.oswald(
+              fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white),
+        ),
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: const MyHomePage(),
     );
   }
 }
 
 class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+  const MyHomePage({super.key});
 
   @override
   State<MyHomePage> createState() => _MyHomePageState();
 }
 
 class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+  String _statusMessage = 'Seleziona i file CSV da caricare.';
+  bool _isLoading = false;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
+  Future<void> _processAndUploadFiles() async {
+    FilePickerResult? result = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.custom,
+      allowedExtensions: ['csv'],
+    );
+
+    if (result != null && result.files.isNotEmpty) {
+      setState(() {
+        _isLoading = true;
+        _statusMessage = 'Elaborazione dei file...';
+      });
+
+      for (var file in result.files) {
+        // Controlla se il file è quello che ci aspettiamo
+        if (file.name.toLowerCase().contains('it_artsortqd')) {
+          await _handleArtsortqd(file);
+        } else {
+          // Gestisci altri file se necessario
+          setState(() {
+            _statusMessage = "File '${file.name}' non riconosciuto. Skippato.";
+            _isLoading = false;
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _handleArtsortqd(PlatformFile file) async {
+    if (file.bytes == null) return;
+
+    try {
+      // Converte i byte del file in una stringa
+      final fileContent = utf8.decode(file.bytes!); 
+
+      // Converte la stringa CSV in una lista di liste (righe)
+      // Usa il punto e virgola come separatore
+      final List<List<dynamic>> rowsAsListOfValues = 
+          const CsvToListConverter(fieldDelimiter: ';', eol: '\n').convert(fileContent);
+
+      if (rowsAsListOfValues.length < 2) {
+        setState(() {
+            _statusMessage = "Il file CSV è vuoto o contiene solo l'intestazione.";
+             _isLoading = false;
+        });
+        return;
+      }
+
+      // Prende l'intestazione (prima riga)
+      final headers = rowsAsListOfValues.first.map((e) => e.toString().trim()).toList();
+
+      // Mappa i dati in una lista di oggetti JSON
+      List<Map<String, dynamic>> jsonData = [];
+      for (var i = 1; i < rowsAsListOfValues.length; i++) {
+          var row = rowsAsListOfValues[i];
+          // Salta le righe vuote
+          if(row.where((element) => element.toString().trim().isNotEmpty).isEmpty) continue;
+          
+          jsonData.add({
+            "MAG": row[0],
+            "CODFOR": row[1],
+            "DESCRIZIONE_ARTNR": row[2],
+            "ARTNR": row[3],
+            "DESCRIZIONE_GRM": row[4],
+            "GRM": row[5],
+            "STATUS": row[6],
+            "SORTIM_CD": row[7],
+            "PICKING": row[8],
+            "COLLI_STOCK": row[9],
+            "MPL_COL": row[10],
+            "COL_STR": row[11],
+            "COL_PAL": row[12],
+          });
+      }
+
+      // Prepara la richiesta per il server
+      await _sendDataToServer({'it_artsortqd': jsonData});
+
+    } catch (e) {
+      setState(() {
+        _statusMessage = 'Errore durante l\'elaborazione del CSV: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+   Future<void> _sendDataToServer(Map<String, dynamic> data) async {
+    // ## MODIFICA QUI L'URL DEL TUO SERVER ##
+    const String uploadUrl = 'http://localhost/php_flutter_test/backend/save_data.php';
+
+    try {
+      setState(() {
+        _statusMessage = 'Invio dati al server...';
+      });
+
+      final response = await http.post(
+        Uri.parse(uploadUrl),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode(data),
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = json.decode(response.body);
+        setState(() {
+          _statusMessage = responseBody['message'] ?? 'Operazione completata.';
+        });
+      } else {
+        setState(() {
+          _statusMessage = 'Errore dal server: ${response.statusCode} ${response.reasonPhrase}';
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _statusMessage = 'Errore di connessione: $e';
+      });
+    } finally {
+       setState(() {
+        _isLoading = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
       appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+        title: const Text('Gestore Magazzino'),
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: MainAxisAlignment.center,
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
           children: <Widget>[
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            DrawerHeader(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              child: Text(
+                'Menu',
+                style: GoogleFonts.oswald(
+                  color: Colors.white,
+                  fontSize: 30,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_file),
+              title: const Text('Carica CSV'),
+              onTap: () {
+                Navigator.pop(context);
+                _processAndUploadFiles();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.campaign),
+              title: const Text('PROMO GA E NEGATIVI'),
+              onTap: () {
+                Navigator.pop(context);
+                // Qui leggeremo i dati dal DB
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.store),
+              title: const Text('Segnalazioni dai PDV'),
+              onTap: () {
+                Navigator.pop(context);
+                // Qui leggeremo i dati dal DB
+              },
             ),
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ), // This trailing comma makes auto-formatting nicer for build methods.
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (_isLoading)
+                const CircularProgressIndicator()
+              else
+                const Icon(Icons.cloud_upload_outlined, size: 80),
+              const SizedBox(height: 20),
+              Text(
+                _statusMessage,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 16),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
